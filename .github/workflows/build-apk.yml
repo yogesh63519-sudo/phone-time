@@ -20,37 +20,451 @@ jobs:
           distribution: 'temurin'
 
       - name: Set up Gradle 8.9
-        if: hashFiles('gradlew') == ''
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Setup Android SDK and debug keystore
+      - name: Create Phone Time app files
         run: |
-          if [ -n "$ANDROID_HOME" ]; then
-            echo "sdk.dir=$ANDROID_HOME" > local.properties
-          fi
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -keystore ~/.android/debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          mkdir -p app/src/main/java/com/phonetime/app
 
-      - name: Build Debug APK
-        run: |
-          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
-          else
-            gradle assembleDebug --no-daemon --stacktrace
-          fi
+          cat <<'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "PhoneTime"
+          include(":app")
+          EOF
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: phone-time-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          
+          cat <<'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat <<'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+
+          cat <<'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.phonetime.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.phonetime.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+          }
+          EOF
+
+          cat <<'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+
+              <uses-permission
+                  android:name="android.permission.PACKAGE_USAGE_STATS"
+                  tools:ignore="ProtectedPermissions" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Phone Time"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+                  android:supportsRtl="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat <<'EOF' > app/src/main/java/com/phonetime/app/MainActivity.kt
+          package com.phonetime.app
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.app.AppOpsManager
+          import android.app.usage.UsageEvents
+          import android.app.usage.UsageStatsManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.content.res.Configuration
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.graphics.Typeface
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.PowerManager
+          import android.os.Process
+          import android.provider.Settings
+          import android.text.InputType
+          import android.text.TextUtils
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.CheckBox
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.text.SimpleDateFormat
+          import java.util.Calendar
+          import java.util.Locale
+          import kotlin.math.roundToInt
+
+          class MainActivity : Activity() {
+
+              private data class AppUsageItem(
+                  val packageName: String,
+                  val label: String,
+                  val icon: Drawable?,
+                  val durationMs: Long
+              )
+
+              private data class DayUsageData(
+                  val dayOffset: Int,
+                  val dayLabel: String,
+                  val dateLabel: String,
+                  val totalMs: Long,
+                  val unlocks: Int,
+                  val apps: List<AppUsageItem>
+              )
+
+              private data class ThemeColors(
+                  val bg: Int,
+                  val card: Int,
+                  val cardAlt: Int,
+                  val border: Int,
+                  val text: Int,
+                  val muted: Int,
+                  val accent: Int,
+                  val accentText: Int,
+                  val danger: Int,
+                  val barTrack: Int,
+                  val barInactive: Int
+              )
+
+              private val prefs by lazy { getSharedPreferences("phone_time_prefs", Context.MODE_PRIVATE) }
+              private var showSystemApps = false
+              private var viewMode = MODE_DAY
+              private var selectedDayIndex = 6
+              private var daysData: List<DayUsageData> = emptyList()
+              private var isDark = false
+              private var isLoading = false
+
+              private lateinit var rootContainer: LinearLayout
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val systemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                      Configuration.UI_MODE_NIGHT_YES
+                  isDark = if (prefs.contains("dark_mode")) prefs.getBoolean("dark_mode", systemNight) else systemNight
+
+                  val scroll = ScrollView(this).apply {
+                      isFillViewport = true
+                      fitsSystemWindows = true
+                  }
+                  rootContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(14), dp(16), dp(24))
+                  }
+                  scroll.addView(rootContainer)
+                  setContentView(scroll)
+                  applySystemBars()
+                  refreshContent()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refreshContent()
+              }
+
+              private fun colors(): ThemeColors = if (isDark) {
+                  ThemeColors(
+                      bg = Color.parseColor("#0F172A"),
+                      card = Color.parseColor("#1E293B"),
+                      cardAlt = Color.parseColor("#273549"),
+                      border = Color.parseColor("#334155"),
+                      text = Color.parseColor("#F8FAFC"),
+                      muted = Color.parseColor("#94A3B8"),
+                      accent = Color.parseColor("#38BDF8"),
+                      accentText = Color.parseColor("#082F49"),
+                      danger = Color.parseColor("#F87171"),
+                      barTrack = Color.parseColor("#334155"),
+                      barInactive = Color.parseColor("#475569")
+                  )
+              } else {
+                  ThemeColors(
+                      bg = Color.parseColor("#F1F5F9"),
+                      card = Color.parseColor("#FFFFFF"),
+                      cardAlt = Color.parseColor("#E2E8F0"),
+                      border = Color.parseColor("#CBD5E1"),
+                      text = Color.parseColor("#0F172A"),
+                      muted = Color.parseColor("#64748B"),
+                      accent = Color.parseColor("#0284C7"),
+                      accentText = Color.WHITE,
+                      danger = Color.parseColor("#DC2626"),
+                      barTrack = Color.parseColor("#E2E8F0"),
+                      barInactive = Color.parseColor("#94A3B8")
+                  )
+              }
+
+              @Suppress("DEPRECATION")
+              private fun applySystemBars() {
+                  val c = colors()
+                  window.statusBarColor = c.bg
+                  window.navigationBarColor = c.bg
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      val decor = window.decorView
+                      decor.systemUiVisibility = if (isDark) {
+                          decor.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                      } else {
+                          decor.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                      }
+                  }
+                  (rootContainer.parent as? View)?.setBackgroundColor(c.bg)
+              }
+
+              private fun hasUsageAccess(): Boolean {
+                  val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+                  val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+                  } else {
+                      @Suppress("DEPRECATION")
+                      appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+                  }
+                  return if (mode == AppOpsManager.MODE_DEFAULT) {
+                      checkCallingOrSelfPermission(android.Manifest.permission.PACKAGE_USAGE_STATS) ==
+                          PackageManager.PERMISSION_GRANTED
+                  } else {
+                      mode == AppOpsManager.MODE_ALLOWED
+                  }
+              }
+
+              private fun refreshContent() {
+                  applySystemBars()
+                  if (!hasUsageAccess()) {
+                      renderPermissionScreen()
+                      return
+                  }
+                  if (isLoading) return
+                  isLoading = true
+                  if (daysData.isEmpty()) renderLoading()
+                  val includeSystem = showSystemApps
+                  Thread {
+                      val loaded = loadLast7Days(includeSystem)
+                      runOnUiThread {
+                          if (isFinishing || isDestroyed) return@runOnUiThread
+                          isLoading = false
+                          daysData = loaded
+                          renderDashboard()
+                      }
+                  }.start()
+              }
+
+              private fun loadLast7Days(includeSystem: Boolean): List<DayUsageData> {
+                  val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return emptyList()
+                  val pm = packageManager
+                  val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                  val isInteractive = power?.isInteractive ?: true
+
+                  val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  val launcherPkgs = pm.queryIntentActivities(launcherIntent, 0)
+                      .mapNotNull { it.activityInfo?.packageName }
+                      .toSet()
+
+                  val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                  val homePkg = pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                      ?.activityInfo?.packageName
+
+                  val dayFmt = SimpleDateFormat("EEE", Locale.getDefault())
+                  val dateFmt = SimpleDateFormat("dd MMM", Locale.getDefault())
+                  val now = System.currentTimeMillis()
+                  val labelCache = mutableMapOf<String, String>()
+                  val iconCache = mutableMapOf<String, Drawable?>()
+
+                  val result = mutableListOf<DayUsageData>()
+                  for (offset in 6 downTo 0) {
+                      val startCal = Calendar.getInstance().apply {
+                          set(Calendar.HOUR_OF_DAY, 0)
+                          set(Calendar.MINUTE, 0)
+                          set(Calendar.SECOND, 0)
+                          set(Calendar.MILLISECOND, 0)
+                          add(Calendar.DAY_OF_YEAR, -offset)
+                      }
+                      val startMs = startCal.timeInMillis
+                      val endCal = (startCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+                      val endMs = if (offset == 0) now else endCal.timeInMillis
+
+                      val usageMap = mutableMapOf<String, Long>()
+                      var keyguardUnlocks = 0
+                      var screenWakeCount = 0
+                      var activePkg: String? = null
+                      var activeStart = 0L
+
+                      val events = try {
+                          usm.queryEvents(startMs, endMs)
+                      } catch (_: Exception) {
+                          null
+                      }
+
+                      if (events != null) {
+                          val event = UsageEvents.Event()
+                          while (events.hasNextEvent()) {
+                              events.getNextEvent(event)
+                              val evTime = event.timeStamp
+                              when (event.eventType) {
+                                  UsageEvents.Event.MOVE_TO_FOREGROUND -> {
+                                      val pkg = event.packageName ?: continue
+                                      val prev = activePkg
+                                      if (prev != null && prev != pkg) {
+                                          val delta = (evTime - activeStart).coerceAtLeast(0L)
+                                          if (delta > 0L) {
+                                              usageMap[prev] = (usageMap[prev] ?: 0L) + delta
+                                          }
+                                      }
+                                      if (prev != pkg) {
+                                          activePkg = pkg
+                                          activeStart = evTime
+                                      }
+                                  }
+                                  UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                                      val pkg = event.packageName ?: continue
+                                      val cur = activePkg
+                                      if (cur == pkg) {
+                                          val delta = (evTime - activeStart).coerceAtLeast(0L)
+                                          if (delta > 0L) {
+                                              usageMap[pkg] = (usageMap[pkg] ?: 0L) + delta
+                                          }
+                                          activePkg = null
+                                      }
+                                  }
+                                  EVENT_SCREEN_NON_INTERACTIVE -> {
+                                      val cur = activePkg
+                                      if (cur != null) {
+                                          val delta = (evTime - activeStart).coerceAtLeast(0L)
+                                          if (delta > 0L) {
+                                              usageMap[cur] = (usageMap[cur] ?: 0L) + delta
+                                          }
+                                          activePkg = null
+                                      }
+                                  }
+                                  EVENT_KEYGUARD_HIDDEN -> keyguardUnlocks++
+                                  EVENT_SCREEN_INTERACTIVE -> screenWakeCount++
+                              }
+                          }
+                          val running = activePkg
+                          if (running != null && offset == 0 && isInteractive) {
+                              val delta = (now - activeStart).coerceAtLeast(0L)
+                              if (delta > 0L) {
+                                  usageMap[running] = (usageMap[running] ?: 0L) + delta
+                              }
+                          }
+                      }
+
+                      val unlocks = if (keyguardUnlocks > 0) keyguardUnlocks else screenWakeCount
+
+                      val apps = usageMap.entries
+                          .filter { (pkg, ms) ->
+                              if (ms < 1000L) return@filter false
+                              if (!includeSystem) {
+                                  if (pkg == homePkg || pkg == "com.android.systemui" || pkg == "android") {
+                                      return@filter false
+                                  }
+                                  if (launcherPkgs.isNotEmpty() && pkg !in launcherPkgs) {
+                                      return@filter false
+                                  }
+                              }
+                              true
+                          }
+                          .map { (pkg, ms) ->
+                              val label = labelCache.getOrPut(pkg) {
+                                  try {
+                                      val info = pm.getApplicationInfo(pkg, 0)
+                                      pm.getApplicationLabel(info).toString()
+                                  } catch (_: Exception) {
+                                      pkg.substringAfterLast('.')
+                                  }
+                              }
+                              val icon = if (iconCache.containsKey(pkg)) {
+                                  iconCache[pkg]
+                              } else {
+                                  val loaded = try {
+                                      pm.getApplicationIcon(pkg)
+                                  } catch (_: Exception) {
+                                      null
+                                  }
+                                  iconCache[pkg] = loaded
+                                  loaded
+                              }
+                              AppUsageItem(pkg, label, icon, ms)
+                          }
+                          .sortedByDescending { it.durationMs }
+
+                      val dayLabel = when (offset) {
+  
