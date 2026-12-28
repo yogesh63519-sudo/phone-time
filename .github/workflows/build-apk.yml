@@ -776,7 +776,19 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-
+      - name: Add app icon
+        run: |
+          ICON_FILE="icon.png"
+          if [ ! -f "$ICON_FILE" ]; then
+            ICON_FILE=$(find . -maxdepth 1 -type f -iname "*.png" | head -n 1)
+          fi
+          if [ -n "$ICON_FILE" ]; then
+            mkdir -p app/src/main/res/mipmap-xxxhdpi
+            cp "$ICON_FILE" app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+            cp "$ICON_FILE" app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+            sed -i 's|android:label="Phone Time"|android:label="Phone Time" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"|' app/src/main/AndroidManifest.xml
+          fi
+          
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
