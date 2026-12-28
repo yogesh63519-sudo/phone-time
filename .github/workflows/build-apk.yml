@@ -467,4 +467,323 @@ jobs:
                           .sortedByDescending { it.durationMs }
 
                       val dayLabel = when (offset) {
-  
+                            0 -> "Today"
+                          1 -> "Yest"
+                          else -> dayFmt.format(startCal.time)
+                      }
+                      val total = apps.sumOf { it.durationMs }
+                      result.add(DayUsageData(offset, dayLabel, dateFmt.format(startCal.time), total, unlocks, apps))
+                  }
+                  return result
+              }
+
+              private fun renderHeader(includeRefresh: Boolean) {
+                  val c = colors()
+                  val row = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, 0, 0, dp(14))
+                  }
+                  row.addView(TextView(this).apply {
+                      text = "Phone Time"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(c.text)
+                      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                  })
+                  if (includeRefresh) {
+                      row.addView(makeChip("Refresh", c.card, c.text, c.border) { refreshContent() }.apply {
+                          layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+                      })
+                  }
+                  row.addView(makeChip(if (isDark) "Light" else "Dark", c.card, c.text, c.border) {
+                      isDark = !isDark
+                      prefs.edit().putBoolean("dark_mode", isDark).apply()
+                      applySystemBars()
+                      if (hasUsageAccess() && daysData.isNotEmpty()) renderDashboard() else renderPermissionScreen()
+                  })
+                  rootContainer.addView(row)
+              }
+
+              private fun renderLoading() {
+                  val c = colors()
+                  rootContainer.removeAllViews()
+                  renderHeader(false)
+                  rootContainer.addView(TextView(this).apply {
+                      text = "Loading screen time..."
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                      setTextColor(c.muted)
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(48), 0, dp(48))
+                  })
+              }
+
+              private fun renderPermissionScreen() {
+                  val c = colors()
+                  rootContainer.removeAllViews()
+                  renderHeader(false)
+                  val card = makeCard(c)
+                  card.addView(TextView(this).apply {
+                      text = "Usage Access Needed"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(c.text)
+                  })
+                  card.addView(TextView(this).apply {
+                      text = "Turn on Usage Access for Phone Time to track daily screen time and top apps. Data stays offline on your device."
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                      setTextColor(c.muted)
+                      setPadding(0, dp(8), 0, dp(16))
+                  })
+                  card.addView(TextView(this).apply {
+                      text = "Open Usage Access Settings"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(c.accentText)
+                      gravity = Gravity.CENTER
+                      setPadding(dp(16), dp(14), dp(16), dp(14))
+                      background = roundRect(c.accent, 12, 0)
+                      setOnClickListener {
+                          try {
+                              startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                          } catch (e: Exception) {
+                              Toast.makeText(this@MainActivity, "Open Settings > Usage Access", Toast.LENGTH_LONG).show()
+                          }
+                      }
+                  })
+                  card.addView(TextView(this).apply {
+                      text = "Android 13+: If disabled, open Settings > Apps > Phone Time > 3 dots > Allow restricted settings."
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                      setTextColor(c.muted)
+                      setPadding(0, dp(12), 0, 0)
+                  })
+                  rootContainer.addView(card)
+              }
+
+              private fun renderDashboard() {
+                  val c = colors()
+                  rootContainer.removeAllViews()
+                  renderHeader(true)
+                  if (daysData.size < 7) { renderLoading(); return }
+
+                  val tabs = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      background = roundRect(c.card, 12, c.border)
+                      setPadding(dp(4), dp(4), dp(4), dp(4))
+                      layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
+                  }
+                  fun addTab(lbl: String, on: Boolean, fn: () -> Unit) {
+                      tabs.addView(TextView(this).apply {
+                          text = lbl
+                          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                          typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                          setTextColor(if (on) c.accentText else c.muted)
+                          gravity = Gravity.CENTER
+                          setPadding(dp(8), dp(10), dp(8), dp(10))
+                          background = if (on) roundRect(c.accent, 9, 0) else null
+                          layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                          setOnClickListener { fn() }
+                      })
+                  }
+                  addTab("Today", viewMode == MODE_DAY && selectedDayIndex == 6) { viewMode = MODE_DAY; selectedDayIndex = 6; renderDashboard() }
+                  addTab("Yesterday", viewMode == MODE_DAY && selectedDayIndex == 5) { viewMode = MODE_DAY; selectedDayIndex = 5; renderDashboard() }
+                  addTab("7 Days", viewMode == MODE_WEEK) { viewMode = MODE_WEEK; renderDashboard() }
+                  rootContainer.addView(tabs)
+
+                  val day = daysData[selectedDayIndex.coerceIn(0, 6)]
+                  val totalMs: Long
+                  val unlocks: Int
+                  val sub: String
+                  val apps: List<AppUsageItem>
+                  val heading: String
+                  if (viewMode == MODE_WEEK) {
+                      totalMs = daysData.sumOf { it.totalMs }
+                      unlocks = daysData.sumOf { it.unlocks }
+                      sub = "Daily avg: ${fmt(totalMs / 7)}"
+                      val map = mutableMapOf<String, AppUsageItem>()
+                      for (d in daysData) for (a in d.apps) {
+                          val ex = map[a.packageName]
+                          map[a.packageName] = if (ex == null) a else ex.copy(durationMs = ex.durationMs + a.durationMs)
+                      }
+                      apps = map.values.sortedByDescending { it.durationMs }
+                      heading = "Last 7 Days Total"
+                  } else {
+                      totalMs = day.totalMs
+                      unlocks = day.unlocks
+                      sub = if (selectedDayIndex == 6) {
+                          val diff = totalMs - daysData[5].totalMs
+                          when {
+                              diff >= 60_000L -> "+${fmt(diff)} more than yesterday"
+                              diff <= -60_000L -> "${fmt(-diff)} less than yesterday"
+                              else -> "About the same as yesterday"
+                          }
+                      } else "Date: ${day.dateLabel}"
+                      apps = day.apps
+                      heading = if (selectedDayIndex == 6) "Today's Screen Time" else "${day.dayLabel} (${day.dateLabel})"
+                  }
+
+                  val hero = makeCard(c)
+                  hero.addView(TextView(this).apply { text = heading; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setTextColor(c.muted) })
+                  hero.addView(TextView(this).apply { text = fmt(totalMs); setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f); typeface = Typeface.DEFAULT_BOLD; setTextColor(c.text) })
+                  hero.addView(TextView(this).apply { text = sub; setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setTextColor(c.accent) })
+                  hero.addView(LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setPadding(0, dp(10), 0, 0)
+                      addView(pill("Unlocks: $unlocks", c))
+                      addView(View(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+                      addView(pill("Apps: ${apps.size}", c))
+                  })
+                  rootContainer.addView(hero)
+
+                  val chartCard = makeCard(c)
+                  chartCard.addView(TextView(this).apply { text = "Last 7 Days (tap a bar)"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); typeface = Typeface.DEFAULT_BOLD; setTextColor(c.text); setPadding(0, 0, 0, dp(6)) })
+                  chartCard.addView(BarChartView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(160))
+                      setData(daysData.map { it.dayLabel }, daysData.map { it.totalMs }, if (viewMode == MODE_WEEK) -1 else selectedDayIndex, c.accent, c.barInactive, c.text, c.muted)
+                      onBarClick = { idx -> viewMode = MODE_DAY; selectedDayIndex = idx; renderDashboard() }
+                  })
+                  rootContainer.addView(chartCard)
+
+                  val appsCard = makeCard(c)
+                  appsCard.addView(LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, 0, 0, dp(8))
+                      addView(TextView(this@MainActivity).apply { text = "Most Used Apps"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); typeface = Typeface.DEFAULT_BOLD; setTextColor(c.text); layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+                      addView(CheckBox(this@MainActivity).apply {
+                          text = "System"; isChecked = showSystemApps; setTextColor(c.muted); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                          setOnCheckedChangeListener { _, chk -> showSystemApps = chk; refreshContent() }
+                      })
+                  })
+                  val top = apps.take(30)
+                  if (top.isEmpty()) {
+                      appsCard.addView(TextView(this).apply { text = "No app usage recorded yet."; setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setTextColor(c.muted); setPadding(0, dp(10), 0, dp(10)) })
+                  } else {
+                      val safe = totalMs.coerceAtLeast(1L)
+                      top.forEachIndexed { i, app ->
+                          appsCard.addView(makeAppRow(app, safe, viewMode == MODE_DAY, c))
+                          if (i < top.lastIndex) appsCard.addView(View(this).apply { setBackgroundColor(c.border); layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { topMargin = dp(8); bottomMargin = dp(8) } })
+                      }
+                  }
+                  rootContainer.addView(appsCard)
+                  rootContainer.addView(TextView(this).apply { text = "Offline only — data stays on this device."; setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setTextColor(c.muted); gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(12)) })
+              }
+
+              private fun makeAppRow(app: AppUsageItem, totalMs: Long, checkLimit: Boolean, c: ThemeColors): View {
+                  val lim = prefs.getInt("limit_${app.packageName}", 0)
+                  val over = checkLimit && lim > 0 && app.durationMs > lim * 60_000L
+                  val pct = ((app.durationMs * 100.0) / totalMs).roundToInt()
+                  val frac = (app.durationMs.toFloat() / totalMs.toFloat()).coerceIn(0.02f, 1f)
+                  val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)); setOnClickListener { showAppDialog(app) } }
+                  row.addView(if (app.icon != null) ImageView(this).apply { setImageDrawable(app.icon); layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)) }
+                      else TextView(this).apply { text = app.label.take(1).uppercase(Locale.getDefault()); setTextColor(c.accentText); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; background = roundRect(c.accent, 20, 0); layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)) })
+                  val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) } }
+                  col.addView(LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                      addView(TextView(this@MainActivity).apply { text = app.label; setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); typeface = Typeface.DEFAULT_BOLD; setTextColor(c.text); maxLines = 1; ellipsize = TextUtils.TruncateAt.END; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+                      addView(TextView(this@MainActivity).apply { text = "${fmt(app.durationMs)} ($pct%)"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setTextColor(if (over) c.danger else c.muted) })
+                  })
+                  col.addView(LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL; weightSum = 1f; background = roundRect(c.barTrack, 4, 0)
+                      layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)).apply { topMargin = dp(6) }
+                      addView(View(this@MainActivity).apply { background = roundRect(if (over) c.danger else c.accent, 4, 0); layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, frac) })
+                      addView(View(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, (1f - frac).coerceAtLeast(0f)) })
+                  })
+                  if (over) col.addView(TextView(this).apply { text = "Daily limit exceeded (${lim}m)"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); setTextColor(c.danger); setPadding(0, dp(3), 0, 0) })
+                  else if (lim > 0 && checkLimit) col.addView(TextView(this).apply { text = "Daily limit: ${lim}m"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); setTextColor(c.muted); setPadding(0, dp(3), 0, 0) })
+                  row.addView(col)
+                  return row
+              }
+
+              private fun showAppDialog(app: AppUsageItem) {
+                  val cur = prefs.getInt("limit_${app.packageName}", 0)
+                  val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(8)) }
+                  val sb = StringBuilder("Last 7 days:\n")
+                  for (d in daysData) sb.append("• ${d.dayLabel} (${d.dateLabel}): ${fmt(d.apps.firstOrNull { it.packageName == app.packageName }?.durationMs ?: 0L)}\n")
+                  box.addView(TextView(this).apply { text = sb.toString().trim(); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) })
+                  box.addView(TextView(this).apply { text = "\nDaily reminder limit (minutes, 0 = off):"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); typeface = Typeface.DEFAULT_BOLD })
+                  val inp = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER; hint = "e.g. 60"; if (cur > 0) setText(cur.toString()) }
+                  box.addView(inp)
+                  AlertDialog.Builder(this).setTitle(app.label).setView(ScrollView(this).apply { addView(box) })
+                      .setPositiveButton("Save Limit") { _, _ ->
+                          val m = inp.text.toString().trim().toIntOrNull()?.coerceIn(0, 1440) ?: 0
+                          prefs.edit().putInt("limit_${app.packageName}", m).apply()
+                          Toast.makeText(this, if (m > 0) "Limit: ${m}m/day" else "Limit removed", Toast.LENGTH_SHORT).show()
+                          renderDashboard()
+                      }
+                      .setNeutralButton("Remove Limit") { _, _ -> prefs.edit().remove("limit_${app.packageName}").apply(); renderDashboard() }
+                      .setNegativeButton("Close", null).show()
+              }
+
+              private fun makeCard(c: ThemeColors) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundRect(c.card, 16, c.border); setPadding(dp(16), dp(16), dp(16), dp(16)); layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) } }
+              private fun pill(lbl: String, c: ThemeColors) = TextView(this).apply { text = lbl; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setTextColor(c.text); background = roundRect(c.cardAlt, 10, 0); setPadding(dp(10), dp(6), dp(10), dp(6)) }
+              private fun makeChip(lbl: String, bg: Int, fg: Int, b: Int, fn: () -> Unit) = TextView(this).apply { text = lbl; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); typeface = Typeface.DEFAULT_BOLD; setTextColor(fg); background = roundRect(bg, 10, b); setPadding(dp(12), dp(7), dp(12), dp(7)); setOnClickListener { fn() } }
+              private fun roundRect(fill: Int, r: Int, stroke: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(1, stroke) }
+              private fun fmt(ms: Long): String { if (ms <= 0L) return "0m"; val m = (ms / 60_000L).toInt(); val h = m / 60; val mm = m % 60; return when { h > 0 && mm > 0 -> "${h}h ${mm}m"; h > 0 -> "${h}h"; m > 0 -> "${m}m"; else -> "<1m" } }
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+              private class BarChartView(context: Context) : View(context) {
+                  private var labels = emptyList<String>(); private var vals = emptyList<Long>()
+                  private var sel = -1; private var acc = Color.CYAN; private var inact = Color.GRAY; private var tc = Color.WHITE; private var mc = Color.LTGRAY
+                  var onBarClick: ((Int) -> Unit)? = null
+                  private val bp = Paint(Paint.ANTI_ALIAS_FLAG)
+                  private val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+                  private val vp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+                  private val rect = RectF()
+                  fun setData(l: List<String>, v: List<Long>, s: Int, a: Int, i: Int, t: Int, m: Int) { labels = l; vals = v; sel = s; acc = a; inact = i; tc = t; mc = m; invalidate() }
+                  override fun onDraw(canvas: Canvas) {
+                      super.onDraw(canvas); if (vals.isEmpty()) return
+                      val d = resources.displayMetrics.density; val tp = 24f * d; val bpad = 26f * d
+                      val ch = (height - tp - bpad).coerceAtLeast(10f); val mx = (vals.maxOrNull() ?: 1L).coerceAtLeast(60_000L)
+                      val sw = width.toFloat() / vals.size; val bw = sw * 0.56f; lp.textSize = 11f * d; vp.textSize = 10f * d
+                      vals.forEachIndexed { idx, v ->
+                          val cx = sw * idx + sw / 2f; val h = if (v <= 0L) 3f * d else ((v.toFloat() / mx) * ch).coerceAtLeast(6f * d)
+                          val bot = height - bpad; val top = bot - h; rect.set(cx - bw / 2f, top, cx + bw / 2f, bot)
+                          val on = sel == -1 || idx == sel; bp.color = if (on) acc else inact; canvas.drawRoundRect(rect, 6f * d, 6f * d, bp)
+                          lp.color = if (on) tc else mc; canvas.drawText(labels.getOrElse(idx) { "" }, cx, height - 6f * d, lp)
+                          if (v >= 60_000L) { vp.color = if (on) tc else mc; canvas.drawText(if (v >= 3_600_000L) String.format(Locale.getDefault(), "%.1fh", v / 3_600_000f) else "${v / 60_000L}m", cx, top - 6f * d, vp) }
+                      }
+                  }
+                  override fun onTouchEvent(e: MotionEvent): Boolean {
+                      if (e.action == MotionEvent.ACTION_UP && vals.isNotEmpty() && width > 0) { onBarClick?.invoke(((e.x / width) * vals.size).toInt().coerceIn(0, vals.lastIndex)); performClick(); return true }
+                      return e.action == MotionEvent.ACTION_DOWN || super.onTouchEvent(e)
+                  }
+                  override fun performClick(): Boolean { super.performClick(); return true }
+              }
+
+              companion object {
+                  private const val MODE_DAY = 0
+                  private const val MODE_WEEK = 1
+                  private const val EVENT_SCREEN_INTERACTIVE = 15
+                  private const val EVENT_SCREEN_NON_INTERACTIVE = 16
+                  private const val EVENT_KEYGUARD_HIDDEN = 18
+              }
+          }
+          EOF
+
+          sed -i 's/catch (_: Exception)/catch (e: Exception)/g' app/src/main/java/com/phonetime/app/MainActivity.kt
+
+      - name: Setup Android SDK and debug keystore
+        run: |
+          SDK_PATH="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_PATH" ]; then
+            echo "sdk.dir=$SDK_PATH" > local.properties
+          fi
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -keystore ~/.android/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-time-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
